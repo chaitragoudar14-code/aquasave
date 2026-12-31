@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AquaSave water management</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eaf7f8;color:#06294a;font-family:Lexend,system-ui,sans-serif}
+header{display:flex;align-items:center;gap:10px;padding:14px;max-width:900px;margin:auto}
+h1{font-size:22px;margin:0;flex:1} h3{margin:20px 0 10px;font-size:16px}
+.sim{background:#fff3c4;font-size:11px;padding:4px 8px;border-radius:6px}
+button{font:inherit;background:#fff;border:1px solid #cdd9df;border-radius:8px;padding:8px 12px;color:inherit;cursor:pointer}
+button.on{background:#0a9483;border-color:#0a9483;color:#fff}
+button:disabled{opacity:.4;cursor:default}
+main{max-width:900px;margin:auto;padding:0 14px 30px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.card,.box{background:#fff;border:1px solid #dbe8ec;border-radius:12px;padding:12px}
+.card{border-top:3px solid #14b8a0;font-size:13px}
+.card.bad{border-color:#d33;background:#fdf0f0}
+.card b{display:block;font-size:22px;margin:6px 0}
+.box{margin-top:10px;font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+.tank{height:100px;border:2px solid #06294a;border-radius:6px 6px 16px 16px;position:relative;overflow:hidden;margin:8px 0 6px}
+.tank i{position:absolute;left:0;right:0;bottom:0;background:#38bdf8}
+.tank span{position:absolute;inset:0;display:grid;place-items:center;font:700 22px system-ui}
+input[type=range]{width:100%}
+svg{width:100%;display:block;font-size:11px;fill:#456}
+nav{position:fixed;inset:0 auto 0 0;width:210px;background:#033258;padding:16px 8px;transform:translateX(-100%);transition:.2s;z-index:2;overflow:auto}
+nav.open{transform:none}
+nav h2{color:#5eead4;margin:0 8px 14px}
+nav button{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;margin:2px 0}
+nav button.on{background:#0a9483}
+.badge{background:#d33;border-radius:9px;padding:0 6px;font-size:11px;margin-left:6px}
+#shade{position:fixed;inset:0;display:none;z-index:1} nav.open+#shade{display:block}
+table{width:100%;border-collapse:collapse} td,th{padding:6px;border-bottom:1px solid #e3edf0;text-align:left}
+</style>
+</head>
+<body>
+<nav id="nav"></nav><div id="shade"></div>
+<header><button id="menu" aria-label="Menu">&#9776;</button><h1 id="title"></h1><span class="sim">Simulated data</span></header>
+<main id="view"></main>
+<script>
+const PAGES=['Dashboard','Rural water','Urban water','Tank monitoring','Pump control','Leak detection','Rainwater','Water quality','Reports','Notifications','Settings'];
+const DAYS=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+const USED=[1900,2300,2050,1800,1750,2100,2140];
+const RURAL=[1200,1100,860,690,690,870,1100];
+const HARVEST=[120,0,540,610,80,0,800];
+const START={tank:32,well:75.8,rainStore:1250,rain:0,used:2140,pump:false,auto:true,source:true,irrigate:false,municipal:true,leak:false,flow:13,ph:7.2,tds:310,turb:2.1,low:30,high:90,limit:30,unread:0,log:[],leaks:[],notes:[]};
+let S;
+try{S={...START,...JSON.parse(localStorage.getItem('aquasave'))}}catch(e){S=structuredClone(START)}
+let page='Dashboard';
+
+const $=id=>document.getElementById(id);
+const fmt=n=>Math.round(n).toLocaleString('en-IN');
+const now=()=>new Date().toLocaleString('en-IN');
+const card=(label,value,sub='',bad=false)=>`<div class="card${bad?' bad':''}">${label}<b>${value}</b><small>${sub}</small></div>`;
+const tank=(label,pct,cap)=>`<div class="card">${label}<div class="tank"><i style="height:${pct}%"></i><span>${Math.round(pct)}%</span></div><small>${fmt(pct*cap/100)} L of ${fmt(cap)} L</small></div>`;
+const grid=(...c)=>`<div class="grid">${c.join('')}</div>`;
+const slider=(label,key,min,max,step)=>`<div class="box">${label}: <b>${+S[key].toFixed(1)}</b><input type="range" data-key="${key}" min="${min}" max="${max}" step="${step}" value="${S[key]}" aria-label="${label}"></div>`;
+const btn=(text,act,on=false,off=false)=>`<button data-act="${act}" class="${on?'on':''}" ${off?'disabled':''}>${text}</button>`;
+const list=(items,empty)=>`<div class="box">${items.length?'<ul>'+items.map(x=>`<li>${x}</li>`).join('')+'</ul>':empty}</div>`;
+function chart(data,labels=DAYS){
+  const top=Math.ceil(Math.max(...data,1)/4/50)*200, w=300/data.length;
+  let g='';
+  for(let i=0;i<=4;i++){const y=130-i*30;g+=`<line x1="34" x2="340" y1="${y}" y2="${y}" stroke="#dde" stroke-dasharray="3"/><text x="30" y="${y+4}" text-anchor="end">${top*i/4}</text>`}
+  data.forEach((v,i)=>{const h=v/top*120,x=38+i*w;g+=`<rect x="${x}" y="${130-h}" width="${w*.75}" height="${h}" fill="#0567a0"/><text x="${x+w*.37}" y="145" text-anchor="middle">${labels[i]}</text>`});
+  return `<div class="box"><svg viewBox="0 0 340 150">${g}</svg></div>`;
+}
+function notify(msg){S.notes.unshift(`${now()}: ${msg}`);S.notes.length=Math.min(S.notes.length,30);S.unread++}
+function setPump(on){
+  if(S.pump===on)return;
+  S.pump=on;S.log.unshift(`${now()}: Pump switched ${on?'ON':'OFF'}`);S.log.length=Math.min(S.log.length,20);
+}
+function rules(){
+  if(!S.source)setPump(false);
+  else if(S.auto){if(S.tank<S.low)setPump(true);else if(S.tank>S.high)setPump(false)}
+  if(S.tank>=100)setPump(false);
+  if(S.well<=15)S.irrigate=false;
+  const low=S.tank<S.low;
+  if(low&&!S.wasLow)notify('Main tank level is low');
+  S.wasLow=low;
+}
+const saved=()=>Math.max(0,3000-S.used)+S.rainStore*.3;
+const leakNow=()=>S.flow>S.limit;
+
+const VIEWS={
+'Dashboard':()=>grid(tank('Main Tank',S.tank,10000),
+  card('Total Water Available',fmt(S.tank*100+S.rainStore)+' L','Tank plus stored rainwater'),
+  card('Used Today',fmt(S.used)+' L'),
+  card('Water Saved',fmt(saved())+' L','Estimate against a 3,000 L baseline, plus 30% of rainwater'),
+  card('Pump',S.pump?'Running':'Stopped',(S.auto?'auto':'manual')+' mode'),
+  card('Leak Status',leakNow()?'Leak!':'Normal','',leakNow()),
+  card('Rainwater Collected',fmt(S.rainStore)+' L'))
+  +slider('Set tank level %','tank',0,100,.2)+'<h3>Water used this week (litres, sample)</h3>'+chart([...USED.slice(0,6),Math.round(S.used)]),
+'Rural water':()=>grid(tank('Open Well',S.well,50000),card('Farm Water Used Today','3,200 L'),
+  card('Rural Availability',fmt(S.well*500+S.rainStore)+' L'),card('Rainwater Harvested',fmt(S.rainStore)+' L'))
+  +`<div class="box">${btn(S.irrigate?'Stop irrigation pump':'Start irrigation pump','irrigate',S.irrigate,S.well<=15)}<p>Locked when the well is at 15% or lower.</p></div>`
+  +slider('Set well level %','well',0,100,.2)+chart(RURAL),
+'Urban water':()=>grid(tank('Block A Overhead Tank',S.tank,10000),tank('Block B (Sample)',74,8000),
+  card('Municipal Supply',S.municipal?'Flowing':'Off'),card('Overflow Prevention',S.tank>S.high?'Supply Cut':'Monitoring'))
+  +`<div class="box">${btn('Municipal supply','municipal',S.municipal)}</div><h3>Today's distribution by household (sample shares)</h3>`
+  +chart([.22,.18,.27,.19,.14].map(f=>Math.round(S.used*f)),['A-101','A-102','A-201','A-202','Common']),
+'Tank monitoring':()=>{const st=S.tank<S.low?'Low Level':S.tank>S.high?'High Level':'Normal';
+  return grid(tank('Main Tank',S.tank,10000),card('Status',st,'',st!=='Normal'),card('Space Remaining',fmt(10000-S.tank*100)+' L'))+slider('Set tank level %','tank',0,100,.2)},
+'Pump control':()=>`<div class="box"><h3 style="margin-top:0">Main pump is ${S.pump?'ON':'OFF'}</h3><div class="row">${btn('Automatic','auto',S.auto)}${btn('Manual','manual',!S.auto)}${btn('Turn on','on',false,S.auto||S.pump||!S.source||S.tank>=100)}${btn('Turn off','off',false,S.auto||!S.pump)}${btn(S.source?'Source water available':'No source water','source',S.source)}</div><p>Automatic mode starts the pump below ${S.low}% and stops it above ${S.high}%. It never runs without source water.</p></div>`
+  +slider('Set tank level %','tank',0,100,.2)+list(S.log,'No pump activity yet.'),
+'Leak detection':()=>grid(card('Current Flow',S.flow.toFixed(1)+' L/Min',`Alert above ${S.limit} L/min`,leakNow()))
+  +`<div class="box">${btn(S.leak?'Stop leak':'Simulate leak','leak',S.leak)}</div><h3>Monitoring history</h3>`+list(S.leaks,'No leaks recorded. Use "Simulate leak" to test detection.'),
+'Rainwater':()=>grid(tank('Rain Storage',S.rainStore/50,5000),card('Rainfall',S.rain+' mm/h'),card('This Week (Sample)',fmt(HARVEST.reduce((a,b)=>a+b))+' L'))
+  +slider('Simulate rainfall mm/h','rain',0,50,1)+chart(HARVEST),
+'Water quality':()=>{const c=(n,v,u,ok,range)=>card(n,v+u,(ok?'Safe':'Check water')+' ('+range+')',!ok);
+  return grid(c('pH',S.ph,'',S.ph>=6.5&&S.ph<=8.5,'6.5 to 8.5'),c('TDS',S.tds,' ppm',S.tds<=500,'up to 500'),c('Turbidity',S.turb,' NTU',S.turb<=5,'up to 5'))
+  +slider('Set pH','ph',4,10,.1)+slider('Set TDS ppm','tds',50,1000,10)+slider('Set turbidity NTU','turb',0,10,.1)},
+'Reports':()=>{const u=[...USED.slice(0,6),Math.round(S.used)];
+  return grid(card('Weekly Usage',fmt(u.reduce((a,b)=>a+b))+' L'),card('Daily Average',fmt(u.reduce((a,b)=>a+b)/7)+' L'))
+  +`<div class="box"><table><tr><th>Day</th><th>Used (L)</th><th>Rain (L)</th></tr>${DAYS.map((d,i)=>`<tr><td>${d}</td><td>${fmt(u[i])}</td><td>${fmt(HARVEST[i])}</td></tr>`).join('')}</table></div><div class="box">${btn('Download CSV','csv')}</div>`},
+'Notifications':()=>list(S.notes,'No notifications.')+`<div class="box">${btn('Clear all','clear')}</div>`,
+'Settings':()=>slider('Low tank level %','low',10,50,1)+slider('High tank level %','high',60,100,1)+slider('Leak alert L/min','limit',20,60,1)+`<div class="box">${btn('Reset all data','reset')}</div>`
+};
+const ACTS={
+  irrigate:()=>S.irrigate=!S.irrigate, municipal:()=>S.municipal=!S.municipal,
+  auto:()=>S.auto=true, manual:()=>S.auto=false, on:()=>setPump(true), off:()=>setPump(false), source:()=>S.source=!S.source,
+  leak:()=>{S.leak=!S.leak;S.flow=S.leak?45:13;if(leakNow()){S.leaks.unshift(`${now()}: Leak detected (${S.flow} L/min)`);notify('Possible leak detected')}},
+  clear:()=>S.notes=[], reset:()=>S=structuredClone(START),
+  csv:()=>{const u=[...USED.slice(0,6),Math.round(S.used)];const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['Day,Used (L),Rain (L)\n'+DAYS.map((d,i)=>`${d},${u[i]},${HARVEST[i]}`).join('\n')],{type:'text/csv'}));a.download='aquasave-report.csv';a.click()}
+};
+function render(){
+  rules();
+  if(page==='Notifications')S.unread=0;
+  $('title').textContent=page;
+  $('view').innerHTML=VIEWS[page]();
+  $('nav').innerHTML='<h2>&#8779; AquaSave</h2>'+PAGES.map(p=>`<button data-page="${p}" class="${p===page?'on':''}">${p}${p==='Notifications'&&S.unread?`<span class="badge">${S.unread}</span>`:''}</button>`).join('');
+  try{localStorage.setItem('aquasave',JSON.stringify(S))}catch(e){}
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');
+  if(e.target.id==='shade'){$('nav').classList.remove('open');return}
+  if(!b)return;
+  if(b.id==='menu'){$('nav').classList.add('open');return}
+  if(b.dataset.page){page=b.dataset.page;$('nav').classList.remove('open');scrollTo(0,0)}
+  else if(b.dataset.act)ACTS[b.dataset.act]();
+  render();
+});
+let dragging=false;
+document.addEventListener('input',e=>{const k=e.target.dataset.key;if(k){dragging=true;S[k]=+e.target.value;e.target.previousElementSibling.textContent=S[k]}});
+document.addEventListener('change',e=>{if(e.target.dataset.key){dragging=false;render()}});
+setInterval(()=>{
+  if(dragging)return;
+  S.tank=Math.min(100,Math.max(0,S.tank+(S.pump?.8:-.4)-(S.leak?.6:0)));
+  if(S.irrigate)S.well=Math.max(0,S.well-.5);
+  S.used+=S.leak?12:4;
+  S.rainStore=Math.min(5000,S.rainStore+S.rain*2);
+  S.flow=(S.leak?45:13)+Math.round(Math.random()*10-5)/10;
+  render();
+},2000);
+render();
+</script>
+</body>
+</html>
